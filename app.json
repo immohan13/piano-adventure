@@ -9,7 +9,9 @@
     "splash": {
       "backgroundColor": "#6C63FF"
     },
-    "assetBundlePatterns": ["**/*"],
+    "assetBundlePatterns": [
+      "**/*"
+    ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.pianoadventure.app"
@@ -18,8 +20,20 @@
       "adaptiveIcon": {
         "backgroundColor": "#6C63FF"
       },
-      "package": "com.pianoadventure.app"
+      "package": "com.pianoadventure.app",
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
+      ]
     },
-    "plugins": ["expo-av"]
+    "plugins": [
+      "expo-av"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "080d8db5-dccf-4b14-a80d-3e8e5c16749f"
+      }
+    },
+    "owner": "mohanthirteen"
   }
 }
