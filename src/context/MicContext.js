@@ -208,13 +208,6 @@ export function MicProvider({ children }) {
       setMicAvailable(false);
       setError('Could not access microphone: ' + err.message);
       return false;
-
-      recordAndAnalyze();
-      return true;
-    } catch (err) {
-      setMicAvailable(false);
-      setError('Could not access microphone: ' + err.message);
-      return false;
     }
   }, []);
 
