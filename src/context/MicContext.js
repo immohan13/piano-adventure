@@ -101,6 +101,7 @@ export function MicProvider({ children }) {
   }, []);
 
   // --- Native implementation (expo-av) ---
+  // Records short audio chunks as WAV, reads PCM data, runs pitch detection
   const startListeningNative = useCallback(async () => {
     try {
       const { status } = await Audio.requestPermissionsAsync();
@@ -115,114 +116,100 @@ export function MicProvider({ children }) {
         playsInSilentModeIOS: true,
       });
 
-      const recording = new Audio.Recording();
-      await recording.prepareToRecordAsync({
+      setIsListening(true);
+      setError(null);
+
+      const SAMPLE_RATE = 22050;
+      const CHUNK_DURATION_MS = 400;
+      let active = true;
+
+      const recordingPreset = {
         isMeteringEnabled: true,
         android: {
           extension: '.wav',
-          outputFormat: Audio.AndroidOutputFormat.DEFAULT,
-          audioEncoder: Audio.AndroidAudioEncoder.DEFAULT,
-          sampleRate: 44100,
+          outputFormat: 6, // WAVE format (MediaRecorder.OutputFormat.WAVE = 6 on API 29+)
+          audioEncoder: 3, // LPCM = 3
+          sampleRate: SAMPLE_RATE,
           numberOfChannels: 1,
-          bitRate: 128000,
+          bitRate: SAMPLE_RATE * 16,
         },
         ios: {
           extension: '.wav',
           outputFormat: Audio.IOSOutputFormat.LINEARPCM,
           audioQuality: Audio.IOSAudioQuality.MAX,
-          sampleRate: 44100,
+          sampleRate: SAMPLE_RATE,
           numberOfChannels: 1,
-          bitRate: 128000,
+          bitRate: SAMPLE_RATE * 16,
           linearPCMBitDepth: 16,
           linearPCMIsBigEndian: false,
           linearPCMIsFloat: false,
         },
         web: {},
-      });
+      };
 
-      await recording.startAsync();
-      recordingRef.current = recording;
-      setIsListening(true);
-      setError(null);
+      const recordChunk = async () => {
+        if (!active) return;
 
-      // Poll the recording metering to detect sound activity,
-      // and periodically stop/restart to analyze audio chunks
-      const CHUNK_MS = 400; // analyze every 400ms
-      const analyzeChunk = async () => {
-        if (!recordingRef.current) return;
-
+        let rec = null;
         try {
-          const status = await recordingRef.current.getStatusAsync();
-          if (!status.isRecording) return;
+          rec = new Audio.Recording();
+          await rec.prepareToRecordAsync(recordingPreset);
+          recordingRef.current = rec;
+          await rec.startAsync();
 
-          // Use metering to detect if there's sound
-          const metering = status.metering || -160;
+          // Wait for the chunk duration
+          await new Promise((r) => setTimeout(r, CHUNK_DURATION_MS));
+          if (!active) { try { await rec.stopAndUnloadAsync(); } catch (e) {} return; }
 
-          // If sound is loud enough (piano key press), analyze it
-          if (metering > -40) {
-            // Stop current recording to get the file
-            await recordingRef.current.stopAndUnloadAsync();
-            const uri = recordingRef.current.getURI();
+          await rec.stopAndUnloadAsync();
+          const uri = rec.getURI();
+          recordingRef.current = null;
 
-            if (uri) {
-              // Read the WAV file and run pitch detection
-              try {
-                const response = await fetch(uri);
-                const arrayBuffer = await response.arrayBuffer();
-                const pcmData = extractPCMFromWav(arrayBuffer);
-                if (pcmData) {
-                  const result = detectPitch(pcmData, 44100);
-                  if (result && result.confidence > 0.35) {
-                    const noteInfo = frequencyToNote(result.frequency);
-                    if (noteInfo) {
-                      setDetectedNote(noteInfo);
-                      if (callbackRef.current) callbackRef.current(noteInfo);
-                    }
-                  }
+          if (uri) {
+            const response = await fetch(uri);
+            const arrayBuffer = await response.arrayBuffer();
+            const pcmData = extractPCMFromWav(arrayBuffer);
+
+            if (pcmData && pcmData.length > 100) {
+              const result = detectPitch(pcmData, SAMPLE_RATE);
+              if (result && result.confidence > 0.3) {
+                const noteInfo = frequencyToNote(result.frequency);
+                if (noteInfo) {
+                  setDetectedNote(noteInfo);
+                  if (callbackRef.current) callbackRef.current(noteInfo);
                 }
-              } catch (e) {
-                // Ignore file read errors
               }
-            }
-
-            // Start a new recording for the next chunk
-            if (recordingRef.current) {
-              const newRecording = new Audio.Recording();
-              await newRecording.prepareToRecordAsync({
-                isMeteringEnabled: true,
-                android: {
-                  extension: '.wav',
-                  outputFormat: Audio.AndroidOutputFormat.DEFAULT,
-                  audioEncoder: Audio.AndroidAudioEncoder.DEFAULT,
-                  sampleRate: 44100,
-                  numberOfChannels: 1,
-                  bitRate: 128000,
-                },
-                ios: {
-                  extension: '.wav',
-                  outputFormat: Audio.IOSOutputFormat.LINEARPCM,
-                  audioQuality: Audio.IOSAudioQuality.MAX,
-                  sampleRate: 44100,
-                  numberOfChannels: 1,
-                  bitRate: 128000,
-                  linearPCMBitDepth: 16,
-                  linearPCMIsBigEndian: false,
-                  linearPCMIsFloat: false,
-                },
-                web: {},
-              });
-              await newRecording.startAsync();
-              recordingRef.current = newRecording;
             }
           }
         } catch (e) {
-          // Recording may have been stopped externally
+          // Recording error — try again
+          if (rec) { try { await rec.stopAndUnloadAsync(); } catch (e2) {} }
+          recordingRef.current = null;
         }
 
-        pollingRef.current = setTimeout(analyzeChunk, CHUNK_MS);
+        if (active) {
+          pollingRef.current = setTimeout(recordChunk, 30);
+        }
       };
 
-      pollingRef.current = setTimeout(analyzeChunk, CHUNK_MS);
+      // Store active flag so stopListening can set it false
+      recordingRef.current = { _active: true };
+      const origActive = recordingRef.current;
+
+      const wrappedRecordChunk = async () => {
+        if (!origActive._active) return;
+        active = origActive._active;
+        await recordChunk();
+      };
+
+      pollingRef.current = setTimeout(wrappedRecordChunk, 100);
+      return true;
+    } catch (err) {
+      setMicAvailable(false);
+      setError('Could not access microphone: ' + err.message);
+      return false;
+
+      recordAndAnalyze();
       return true;
     } catch (err) {
       setMicAvailable(false);
@@ -238,10 +225,16 @@ export function MicProvider({ children }) {
     }
 
     if (recordingRef.current) {
+      // Set active flag to false to stop the loop
+      if (recordingRef.current._active !== undefined) {
+        recordingRef.current._active = false;
+      }
       try {
-        const status = await recordingRef.current.getStatusAsync();
-        if (status.isRecording) {
-          await recordingRef.current.stopAndUnloadAsync();
+        if (recordingRef.current.stopAndUnloadAsync) {
+          const status = await recordingRef.current.getStatusAsync();
+          if (status.isRecording) {
+            await recordingRef.current.stopAndUnloadAsync();
+          }
         }
       } catch (e) {
         // Already stopped
