@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "Piano Adventure",
+    "slug": "piano-adventure",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#6C63FF"
+    },
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.pianoadventure.app"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#6C63FF"
+      },
+      "package": "com.pianoadventure.app"
+    },
+    "plugins": ["expo-av"]
+  }
+}
