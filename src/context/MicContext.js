@@ -26,7 +26,6 @@ export function MicProvider({ children }) {
 
   // Native refs
   const recordingRef = useRef(null);
-  const pollingRef = useRef(null);
 
   const callbackRef = useRef(null);
 
@@ -100,8 +99,8 @@ export function MicProvider({ children }) {
     setDetectedNote(null);
   }, []);
 
-  // --- Native implementation (expo-av) ---
-  // Records short audio chunks as WAV, reads PCM data, runs pitch detection
+  // --- Native implementation (react-native-live-audio-stream) ---
+  // Streams raw PCM data from AudioRecord (Android) / AVAudioEngine (iOS)
   const startListeningNative = useCallback(async () => {
     try {
       const { status } = await Audio.requestPermissionsAsync();
@@ -111,98 +110,59 @@ export function MicProvider({ children }) {
         return false;
       }
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-      });
-
-      setIsListening(true);
-      setError(null);
+      // Dynamically import to avoid issues on web
+      const LiveAudioStream = require('react-native-live-audio-stream').default;
 
       const SAMPLE_RATE = 22050;
-      const CHUNK_DURATION_MS = 400;
-      let active = true;
+      const CHANNEL = 1;
+      const BITS_PER_SAMPLE = 16;
+      // Buffer size: ~370ms of audio at 22050Hz mono 16-bit = 16384 bytes
+      const BUFFER_SIZE = 16384;
 
-      const recordingPreset = {
-        isMeteringEnabled: true,
-        android: {
-          extension: '.wav',
-          outputFormat: 6, // WAVE format (MediaRecorder.OutputFormat.WAVE = 6 on API 29+)
-          audioEncoder: 3, // LPCM = 3
-          sampleRate: SAMPLE_RATE,
-          numberOfChannels: 1,
-          bitRate: SAMPLE_RATE * 16,
-        },
-        ios: {
-          extension: '.wav',
-          outputFormat: Audio.IOSOutputFormat.LINEARPCM,
-          audioQuality: Audio.IOSAudioQuality.MAX,
-          sampleRate: SAMPLE_RATE,
-          numberOfChannels: 1,
-          bitRate: SAMPLE_RATE * 16,
-          linearPCMBitDepth: 16,
-          linearPCMIsBigEndian: false,
-          linearPCMIsFloat: false,
-        },
-        web: {},
-      };
+      LiveAudioStream.init({
+        sampleRate: SAMPLE_RATE,
+        channels: CHANNEL,
+        bitsPerSample: BITS_PER_SAMPLE,
+        audioSource: 6, // VOICE_RECOGNITION (less processing, better for pitch)
+        bufferSize: BUFFER_SIZE,
+      });
 
-      const recordChunk = async () => {
-        if (!active) return;
-
-        let rec = null;
+      // Listen for audio data chunks (base64 encoded PCM)
+      const subscription = LiveAudioStream.on('data', (base64Data) => {
         try {
-          rec = new Audio.Recording();
-          await rec.prepareToRecordAsync(recordingPreset);
-          recordingRef.current = rec;
-          await rec.startAsync();
+          // Decode base64 to raw bytes
+          const binaryString = atob(base64Data);
+          const len = binaryString.length;
+          const samples = new Float32Array(Math.floor(len / 2));
 
-          // Wait for the chunk duration
-          await new Promise((r) => setTimeout(r, CHUNK_DURATION_MS));
-          if (!active) { try { await rec.stopAndUnloadAsync(); } catch (e) {} return; }
+          // Convert 16-bit PCM to Float32 (-1.0 to 1.0)
+          for (let i = 0; i < samples.length; i++) {
+            const low = binaryString.charCodeAt(i * 2);
+            const high = binaryString.charCodeAt(i * 2 + 1);
+            let sample = (high << 8) | low;
+            if (sample >= 0x8000) sample -= 0x10000; // signed
+            samples[i] = sample / 32768;
+          }
 
-          await rec.stopAndUnloadAsync();
-          const uri = rec.getURI();
-          recordingRef.current = null;
-
-          if (uri) {
-            const response = await fetch(uri);
-            const arrayBuffer = await response.arrayBuffer();
-            const pcmData = extractPCMFromWav(arrayBuffer);
-
-            if (pcmData && pcmData.length > 100) {
-              const result = detectPitch(pcmData, SAMPLE_RATE);
-              if (result && result.confidence > 0.3) {
-                const noteInfo = frequencyToNote(result.frequency);
-                if (noteInfo) {
-                  setDetectedNote(noteInfo);
-                  if (callbackRef.current) callbackRef.current(noteInfo);
-                }
-              }
+          // Run pitch detection
+          const result = detectPitch(samples, SAMPLE_RATE);
+          if (result && result.confidence > 0.3) {
+            const noteInfo = frequencyToNote(result.frequency);
+            if (noteInfo) {
+              setDetectedNote(noteInfo);
+              if (callbackRef.current) callbackRef.current(noteInfo);
             }
           }
         } catch (e) {
-          // Recording error — try again
-          if (rec) { try { await rec.stopAndUnloadAsync(); } catch (e2) {} }
-          recordingRef.current = null;
+          // Skip bad chunk
         }
+      });
 
-        if (active) {
-          pollingRef.current = setTimeout(recordChunk, 30);
-        }
-      };
+      recordingRef.current = { subscription, LiveAudioStream };
+      LiveAudioStream.start();
 
-      // Store active flag so stopListening can set it false
-      recordingRef.current = { _active: true };
-      const origActive = recordingRef.current;
-
-      const wrappedRecordChunk = async () => {
-        if (!origActive._active) return;
-        active = origActive._active;
-        await recordChunk();
-      };
-
-      pollingRef.current = setTimeout(wrappedRecordChunk, 100);
+      setIsListening(true);
+      setError(null);
       return true;
     } catch (err) {
       setMicAvailable(false);
@@ -212,26 +172,11 @@ export function MicProvider({ children }) {
   }, []);
 
   const stopListeningNative = useCallback(async () => {
-    if (pollingRef.current) {
-      clearTimeout(pollingRef.current);
-      pollingRef.current = null;
-    }
-
     if (recordingRef.current) {
-      // Set active flag to false to stop the loop
-      if (recordingRef.current._active !== undefined) {
-        recordingRef.current._active = false;
-      }
       try {
-        if (recordingRef.current.stopAndUnloadAsync) {
-          const status = await recordingRef.current.getStatusAsync();
-          if (status.isRecording) {
-            await recordingRef.current.stopAndUnloadAsync();
-          }
-        }
-      } catch (e) {
-        // Already stopped
-      }
+        const { LiveAudioStream } = recordingRef.current;
+        LiveAudioStream.stop();
+      } catch (e) {}
       recordingRef.current = null;
     }
 
@@ -270,41 +215,6 @@ export function MicProvider({ children }) {
       {children}
     </MicContext.Provider>
   );
-}
-
-// Extract raw PCM float samples from a WAV ArrayBuffer
-function extractPCMFromWav(arrayBuffer) {
-  try {
-    const view = new DataView(arrayBuffer);
-    // Find 'data' chunk
-    let offset = 12;
-    while (offset < view.byteLength - 8) {
-      const id = String.fromCharCode(
-        view.getUint8(offset), view.getUint8(offset + 1),
-        view.getUint8(offset + 2), view.getUint8(offset + 3)
-      );
-      const size = view.getUint32(offset + 4, true);
-      if (id === 'data') {
-        const bitsPerSample = view.getUint16(34, true);
-        const samples = new Float32Array(Math.floor(size / (bitsPerSample / 8)));
-        const dataOffset = offset + 8;
-        if (bitsPerSample === 16) {
-          for (let i = 0; i < samples.length; i++) {
-            samples[i] = view.getInt16(dataOffset + i * 2, true) / 32768;
-          }
-        } else if (bitsPerSample === 32) {
-          for (let i = 0; i < samples.length; i++) {
-            samples[i] = view.getFloat32(dataOffset + i * 4, true);
-          }
-        }
-        return samples;
-      }
-      offset += 8 + size;
-    }
-  } catch (e) {
-    // Invalid WAV
-  }
-  return null;
 }
 
 export function useMic() {
