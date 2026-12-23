@@ -116,3 +116,7 @@ PianoApp/
 ```
 
 Built with ❤️ for young pianists!
+
+## License
+
+Original project code is licensed under the [MIT License](LICENSE). Third-party code, songs, arrangements, recordings, and artwork retain their respective rights and licenses; this license does not grant rights to third-party material.
